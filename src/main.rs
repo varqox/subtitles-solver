@@ -2,9 +2,13 @@ use std::cmp::{max, min};
 
 use log::{LevelFilter, debug, info, warn};
 
+use crate::ffprobe::StreamInfo;
+
 mod decoders;
 mod encoders;
+mod ffprobe;
 mod solver;
+mod voice_activity_detector;
 
 #[derive(Debug)]
 struct Subtitles(Vec<Subtitle>);
@@ -88,59 +92,156 @@ struct RectDomain {
     stretch: Range,
 }
 
-// Calculate maximal value of |A \cap to|/min(|A|, |to|), where A = from * y + x, for y \in domain.stretch, x \in domain.shift
-fn max_match_in(domain: &RectDomain, from: &Range, to: &Range) -> f64 {
-    let a = from.beg;
-    let b = from.end;
-    let c = to.beg;
-    let d = to.end;
-    debug_assert!(a < b);
-    debug_assert!(c < d);
-    debug_assert!(0. <= a);
-    debug_assert!(0. <= c);
-    debug_assert!(domain.stretch.beg <= domain.stretch.end);
-    debug_assert!(domain.shift.beg <= domain.shift.end);
-    debug_assert!(domain.stretch.beg > 0.);
-
-    // We only need to check two points: BL and TR. This is not obvious, but going if BL and TR
-    // belong to the same region where 0 < score < 1, only those two can have maximum value.
-    //    +------+ TR
-    //    |      |
-    //    |      |
-    // BL +------+
-    let bl_x = domain.shift.beg;
-    let bl_y = domain.stretch.beg;
-    let tr_x = domain.shift.end;
-    let tr_y = domain.stretch.end;
-    // L(y) = c - y*b  <  R(y) = d - y*a
-    // ^ Left bound    <  ^ Right bound
-    let l_bl = c - bl_y * b;
-    let l_tr = c - tr_y * b;
-    let r_bl = d - bl_y * a;
-    let r_tr = d - tr_y * a;
-    // Let bisector of L and R be: Bi(y) = (L(y) + R(y)) / 2
-    // Now we calculate on which side of the bisector is BL and TR
-    let bl_dx_bi = bl_x - (l_bl + r_bl) / 2.;
-    let tr_dx_bi = tr_x - (l_tr + r_tr) / 2.;
-    if bl_dx_bi <= 0. && tr_dx_bi >= 0. {
-        return 1.; // (BL, TR) crosses Bi(y), and on Bi(y) score is 1 (maximum).
-    }
-    if tr_dx_bi < 0. {
-        // Under Bi -> TR is better.
-        let tr_dx_l = tr_x - l_tr; // TR.x - L(TR.y)
-        if tr_dx_l <= 0. {
-            return 0.;
+mod beg_alignment {
+    use crate::RectDomain;
+    // Calculate maximal value of max(1 - |A - to_beg|, 0), where A = from_beg * y + x, for y \in domain.stretch, x \in domain.shift
+    pub fn max_match_in(domain: &RectDomain, from_beg: &f64, to_beg: &f64) -> f64 {
+        let min = domain.stretch.beg * from_beg + domain.shift.beg;
+        let max = domain.stretch.end * from_beg + domain.shift.end;
+        match crate::KIND {
+            "lin(1,1)" => {
+                if max < *to_beg {
+                    if to_beg - max < 1. {
+                        1. - (to_beg - max)
+                    } else {
+                        0.
+                    }
+                } else if *to_beg < min {
+                    if min - to_beg < 1. {
+                        1. - (min - to_beg)
+                    } else {
+                        0.
+                    }
+                } else {
+                    1.
+                }
+            }
+            "lin(2,2)" => {
+                if max < *to_beg {
+                    if to_beg - max < 2. {
+                        1. - (to_beg - max) / 2.
+                    } else {
+                        0.
+                    }
+                } else if *to_beg < min {
+                    if min - to_beg < 2. {
+                        1. - (min - to_beg) / 2.
+                    } else {
+                        0.
+                    }
+                } else {
+                    1.
+                }
+            }
+            "lin(2,0.5)" => {
+                if max < *to_beg {
+                    if to_beg - max < 2. {
+                        1. - (to_beg - max) / 2.
+                    } else {
+                        0.
+                    }
+                } else if *to_beg < min {
+                    if min - to_beg < 0.5 {
+                        1. - (min - to_beg) * 2.
+                    } else {
+                        0.
+                    }
+                } else {
+                    1.
+                }
+            }
+            "sqr(1,1)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(1. - x.powi(2))
+            }
+            "sqr(2,2)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(1. - x.powi(2) / 4.)
+            }
+            "sqr(3,3)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(1. - x.powi(2) / 9.)
+            }
+            "inv(2,1.1)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(1.1 / (x.powi(2) + 1.) - 0.1)
+            }
+            "inv(2,2)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(2. / (x.powi(2) + 1.) - 1.)
+            }
+            "inv(1,1.5)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    min - *to_beg
+                } else {
+                    return 1.;
+                };
+                0_f64.max(1.5 / (x + 1.) - 0.5)
+            }
+            "inv(1,2)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    min - *to_beg
+                } else {
+                    return 1.;
+                };
+                0_f64.max(2. / (x + 1.) - 1.)
+            }
+            "inv(1,3)" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    min - *to_beg
+                } else {
+                    return 1.;
+                };
+                0_f64.max(3. / (x + 1.) - 2.)
+            }
+            "poly" => {
+                let x = if max < *to_beg {
+                    *to_beg - max
+                } else if *to_beg < min {
+                    *to_beg - min
+                } else {
+                    return 1.;
+                };
+                0_f64.max(-0.424 * x.powi(4) + 0.327 * x.powi(3) - 0.71 * x.powi(2) + 1.)
+            }
+            _ => panic!(),
         }
-        let den = (d - c).min(tr_y * (b - a));
-        (tr_dx_l / den).min(1.)
-    } else {
-        // Above Bi -> BL is better.
-        let bl_dx_r = r_bl - bl_x;
-        if bl_dx_r <= 0. {
-            return 0.;
-        }
-        let den = (d - c).min(bl_y * (b - a));
-        (bl_dx_r / den).min(1.)
     }
 }
 
@@ -274,54 +375,120 @@ fn max_score_in_special_optimized_double_lcs<Src, Dest>(
     }
 }
 
+const KIND: &str = "sqr(2,2)";
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v
+}
+
 fn main() -> anyhow::Result<()> {
     let args = <cli::Args as clap::Parser>::parse();
     init_logging(args.debug);
 
+    let progress_bar = indicatif::ProgressBar::no_length()
+        .with_style(indicatif::ProgressStyle::with_template("{msg}")?);
+
     let cli::Commands::Sync { to, input, out } = args.command;
-    let to_subtitles = decoders::decode_subtitles_file(to)?.sorted();
+
+    let to_extension = to
+        .extension()
+        .map(|s| s.to_str().unwrap_or(""))
+        .unwrap_or("");
+
+    let to_begs = sorted(match to_extension.to_ascii_lowercase().as_str() {
+        "srt" | "sub" => {
+            progress_bar.set_message("Decoding target subtitles...");
+            ffprobe::stream_packets_pts(&to, "s:0")?
+        }
+        ext if ext.starts_with("mkv") || ext.starts_with("mp4") || ext.starts_with("avi") => {
+            let stream = match &to_extension[3..] {
+                "" => "a:0",
+                s => s.strip_prefix(":").unwrap_or(s),
+            };
+            progress_bar.set_message("Getting target stream info...");
+            let StreamInfo {
+                codec_type,
+                start_time,
+            } = ffprobe::stream_info(&to, stream)?;
+            match codec_type.as_str() {
+                "subtitle" => {
+                    progress_bar.set_message("Decoding target subtitles...");
+                    ffprobe::stream_packets_pts(&to, stream)?
+                }
+                "audio" => {
+                    progress_bar.set_message("Recognizing speech fragments...");
+                    voice_activity_detector::detect_voice_activity(&to, stream, start_time)?
+                        .into_iter()
+                        .map(|r| r.start)
+                        .collect()
+                }
+                x => {
+                    return Err(anyhow::format_err!(
+                        "Unsupported codec_type = {x} of the stream: {stream}"
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(anyhow::format_err!(
+                "Unsupported --to extension: {to_extension}"
+            ));
+        }
+    });
+    dbg!(to_begs.len());
+
+    progress_bar.set_message("Decoding input subtitles...");
     let input_subtitles = decoders::decode_subtitles_file(input)?.sorted();
-    let mut from_ranges: Vec<_> = input_subtitles
-        .0
-        .iter()
-        .map(|s| Range {
-            beg: s.beg,
-            end: s.end,
-        })
-        .collect();
-    let mut to_ranges: Vec<_> = to_subtitles
-        .0
-        .iter()
-        .map(|s| Range {
-            beg: s.beg,
-            end: s.end,
-        })
-        .collect();
-    // Shift ranges so that every point >= 0.
-    let mut min = from_ranges.first().map(|s| s.beg).unwrap_or(0.);
-    let mut max = 0_f64;
-    for s in from_ranges.iter().chain(to_ranges.iter()) {
-        min = min.min(s.beg.min(s.end));
-        max = max.max(s.beg.max(s.end));
-    }
-    for s in from_ranges.iter_mut().chain(to_ranges.iter_mut()) {
-        s.beg -= min;
-        s.end -= min;
-    }
-    max -= min;
+    let from_begs: Vec<_> = sorted(input_subtitles.0.iter().map(|s| s.beg).collect());
+    let max_from_beg = *from_begs.last().unwrap_or(&0.0);
+    dbg!(max_from_beg);
+
     let calc_max_bound = |domain: &RectDomain, max_score_upper_bound: Option<f64>| {
         max_score_in_special_optimized_double_lcs(
             domain,
-            &from_ranges,
-            &to_ranges,
+            &from_begs,
+            &to_begs,
             max_score_upper_bound,
-            max_match_in,
-            |domain, from, to| from.end * domain.stretch.end + domain.shift.end <= to.beg,
-            |domain, from, to| to.end <= from.beg * domain.stretch.beg + domain.shift.beg,
+            beg_alignment::max_match_in,
+            |domain, from_beg, to_beg| match crate::KIND {
+                "lin(1,1)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 1.,
+                "lin(2,2)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 2.,
+                "lin(2,0.5)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 2.,
+                "sqr(1,1)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 1.,
+                "sqr(2,2)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 2.,
+                "sqr(3,3)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 3.,
+                "inv(2,1.1)" => {
+                    from_beg * domain.stretch.end + domain.shift.end <= to_beg - 3.16229
+                }
+                "inv(2,2)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 1.,
+                "inv(1,1.5)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 2.,
+                "inv(1,2)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 1.,
+                "inv(1,3)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 0.5,
+                "poly" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 3.176412,
+                _ => panic!(),
+            },
+            |domain, from_beg, to_beg| match crate::KIND {
+                "lin(1,1)" => to_beg + 1. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "lin(2,2)" => to_beg + 2. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "lin(2,0.5)" => to_beg + 0.5 <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "sqr(1,1)" => to_beg + 1. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "sqr(2,2)" => to_beg + 2. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "sqr(3,3)" => to_beg + 3. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "inv(2,1.1)" => {
+                    to_beg + 3.16229 <= from_beg * domain.stretch.beg + domain.shift.beg
+                }
+                "inv(2,2)" => to_beg + 1. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "inv(1,1.5)" => to_beg + 2. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "inv(1,2)" => to_beg + 1. <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "inv(1,3)" => to_beg + 0.5 <= from_beg * domain.stretch.beg + domain.shift.beg,
+                "poly" => to_beg + 0.968362 <= from_beg * domain.stretch.beg + domain.shift.beg,
+                _ => panic!(),
+            },
         )
     };
     let do_split = |RectDomain { shift, stretch }: &RectDomain| {
-        if shift.len() > stretch.len() * max {
+        if shift.len() > stretch.len() * max_from_beg {
             let mid = shift.midpoint();
             (
                 RectDomain {
@@ -359,26 +526,31 @@ fn main() -> anyhow::Result<()> {
             )
         }
     };
-    let is_good_enough =
-        |RectDomain { shift, stretch }: &RectDomain| shift.len() + stretch.len() * max < 0.001;
+    let is_good_enough = |RectDomain { shift, stretch }: &RectDomain| {
+        shift.len() + stretch.len() * max_from_beg < 0.001
+    };
 
-    let progress_bar = indicatif::ProgressBar::no_length()
-        .with_style(indicatif::ProgressStyle::with_template("{msg}")?);
-    let inv_longer_len = 100. / from_ranges.len().max(to_ranges.len()) as f64;
+    let inv_longer_len = 100. / from_begs.len().max(to_begs.len()) as f64;
     let progress = |max_bound| {
         progress_bar.set_message(format!(
             "Optimal match <= {:.3}%",
             max_bound * inv_longer_len
         ));
     };
+    let stretch = Range {
+        beg: 0.25,
+        end: 4.0,
+    };
     let (res_bound, res_domain) = solver::solve(
-        RectDomain {
+        dbg!(RectDomain {
             shift: Range {
-                beg: -4. * max,
-                end: max,
+                beg: *to_begs.first().unwrap_or(&0.0)
+                    - stretch.end * from_begs.last().unwrap_or(&0.0),
+                end: *to_begs.last().unwrap_or(&0.0)
+                    - stretch.beg * from_begs.first().unwrap_or(&0.0),
             },
-            stretch: Range { beg: 0.25, end: 4. },
-        },
+            stretch,
+        }),
         calc_max_bound,
         do_split,
         is_good_enough,
@@ -404,14 +576,19 @@ fn main() -> anyhow::Result<()> {
     ));
     debug!("res {{ bound: {}, domain: {:?} }}", res_bound, res_domain);
     info!("stretch: {:.9}, shift: {:.4}", stretch, shift);
+    print!(
+        "[{KIND}] diff: at beg = {}, at end = {}",
+        (*from_begs.first().unwrap_or(&0.0) * (stretch - 1.0) + shift),
+        (*from_begs.last().unwrap_or(&0.0) * (stretch - 1.0) + shift)
+    );
 
     let out_subtitles = Subtitles(
         input_subtitles
             .0
             .into_iter()
             .filter_map(|Subtitle { beg, end, text }| {
-                let beg = (beg - min) * stretch + shift + min;
-                let end = (end - min) * stretch + shift + min;
+                let beg = beg * stretch + shift;
+                let end = end * stretch + shift;
                 if end <= 0. {
                     warn!(
                         "Dropping subtitles with negative time: {:.3}s -> {:.3}s, text: {}",
@@ -422,7 +599,6 @@ fn main() -> anyhow::Result<()> {
                     if beg < 0. {
                         warn!(
                         "Clamping subtitles that begin < 0s to start at 0: {:.3}s -> {:.3}s, text: {}", beg, end, text);
-
                     }
                     Some(Subtitle { beg: beg.max(0.), end, text })
                 }

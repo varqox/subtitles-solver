@@ -27,14 +27,12 @@ pub trait Decoder {
 pub fn decode_subtitles_file(path: impl AsRef<Path>) -> anyhow::Result<Subtitles> {
     let path = path.as_ref();
     match path.extension() {
-        None => Err(anyhow::Error::msg(format!(
-            "path {path:?} misses extension"
-        ))),
+        None => Err(anyhow::format_err!("path {path:?} misses extension")),
         Some(ext) if ext == "srt" => srt::Srt::load_from(path),
         Some(ext) if ext == "sub" => sub::Sub::load_from(path),
-        Some(ext) => Err(anyhow::Error::msg(format!(
+        Some(ext) => Err(anyhow::format_err!(
             "path {path:?} has unsupported extension {ext:?}"
-        ))),
+        )),
     }
     .with_context(|| format!("Parsing subtitle file: {path:?}"))
 }

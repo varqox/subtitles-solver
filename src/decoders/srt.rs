@@ -23,9 +23,9 @@ impl Srt {
             format!("Invalid time format (expected HH:MM:SS,sss) in {time_str}")
         })?;
         let None = parts.next() else {
-            return Err(anyhow::Error::msg(format!(
+            return Err(anyhow::format_err!(
                 "Invalid time format (expected HH:MM:SS,sss) in {time_str}"
-            )));
+            ));
         };
         let seconds: f64 = sec_subsec
             .replace(',', ".")

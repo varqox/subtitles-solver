@@ -23,13 +23,11 @@ pub fn encode_subtitles_to_file(
 ) -> anyhow::Result<()> {
     let path = path.as_ref();
     match path.extension() {
-        None => Err(anyhow::Error::msg(format!(
-            "path {path:?} misses extension"
-        ))),
+        None => Err(anyhow::format_err!("path {path:?} misses extension")),
         Some(ext) if ext == "srt" => srt::Srt::encode_to_file(subtitles, path),
-        Some(ext) => Err(anyhow::Error::msg(format!(
+        Some(ext) => Err(anyhow::format_err!(
             "path {path:?} has unsupported extension {ext:?}"
-        ))),
+        )),
     }
-    .with_context(|| format!("Parsing subtitle file: {path:?}"))
+    .with_context(|| format!("Encoding subtitle file: {path:?}"))
 }
