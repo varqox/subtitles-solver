@@ -478,12 +478,12 @@ fn main() -> anyhow::Result<()> {
     let max_from_beg = *from_begs.last().unwrap_or(&0.0);
     dbg!(max_from_beg);
 
-    let calc_max_bound = |domain: &RectDomain, max_score_upper_bound: Option<f64>| {
+    let calc_max_bound = |domain: &RectDomain, max_score_upper_bound: f64| {
         max_score_in_special_optimized_double_lcs(
             domain,
             &from_begs,
             &to_begs,
-            max_score_upper_bound,
+            Some(max_score_upper_bound),
             beg_alignment::max_match_in,
             |domain, from_beg, to_beg| match crate::KIND {
                 "lin(1,1)" => from_beg * domain.stretch.end + domain.shift.end <= to_beg - 1.,
@@ -524,7 +524,7 @@ fn main() -> anyhow::Result<()> {
     let do_split = |RectDomain { shift, stretch }: &RectDomain| {
         if shift.len() > stretch.len() * max_from_beg {
             let mid = shift.midpoint();
-            (
+            [
                 RectDomain {
                     shift: Range {
                         beg: shift.beg,
@@ -539,10 +539,10 @@ fn main() -> anyhow::Result<()> {
                     },
                     stretch: *stretch,
                 },
-            )
+            ]
         } else {
             let mid = stretch.midpoint();
-            (
+            [
                 RectDomain {
                     shift: *shift,
                     stretch: Range {
@@ -557,7 +557,7 @@ fn main() -> anyhow::Result<()> {
                         end: stretch.end,
                     },
                 },
-            )
+            ]
         }
     };
     let is_good_enough = |RectDomain { shift, stretch }: &RectDomain| {
@@ -571,20 +571,44 @@ fn main() -> anyhow::Result<()> {
             max_bound * inv_longer_len
         ));
     };
-    let stretch = Range {
-        beg: 0.25,
-        end: 4.0,
-    };
+
+    const MIN_STRETCH: f64 = 0.25;
+    const MAX_STRETCH: f64 = 4.0;
+    const N: usize = 1;
+    const POW: u32 = 1;
+
+    let stretches_iter = [
+        Range {
+            beg: 1.0 - (1.0 - MIN_STRETCH) / N.pow(POW) as f64,
+            end: 1.0,
+        },
+        Range {
+            beg: 1.0,
+            end: 1.0 + (MAX_STRETCH - 1.0) / N.pow(POW) as f64,
+        },
+    ]
+    .into_iter()
+    .chain((1..N).map(|i| Range {
+        beg: 1.0 - (1.0 - MIN_STRETCH) / i.pow(POW) as f64,
+        end: 1.0 - (1.0 - MIN_STRETCH) / (i + 1).pow(POW) as f64,
+    }))
+    .chain((1..N).map(|i| Range {
+        beg: 1.0 + (MAX_STRETCH - 1.0) / (i + 1).pow(POW) as f64,
+        end: 1.0 + (MAX_STRETCH - 1.0) / i.pow(POW) as f64,
+    }));
+    let min_to_beg = to_begs.first().cloned().unwrap_or(0.0);
+    let max_to_beg = to_begs.last().cloned().unwrap_or(0.0);
+    let min_from_beg = from_begs.first().cloned().unwrap_or(0.0);
+    let max_from_beg = from_begs.last().cloned().unwrap_or(0.0);
     let (res_bound, res_domain) = solver::solve(
-        dbg!(RectDomain {
+        stretches_iter.map(|stretch| RectDomain {
             shift: Range {
-                beg: *to_begs.first().unwrap_or(&0.0)
-                    - stretch.end * from_begs.last().unwrap_or(&0.0),
-                end: *to_begs.last().unwrap_or(&0.0)
-                    - stretch.beg * from_begs.first().unwrap_or(&0.0),
+                beg: min_to_beg - stretch.end * max_from_beg,
+                end: max_to_beg - stretch.beg * min_from_beg,
             },
             stretch,
         }),
+        from_begs.len().min(to_begs.len()) as f64,
         calc_max_bound,
         do_split,
         is_good_enough,
@@ -605,7 +629,7 @@ fn main() -> anyhow::Result<()> {
                     end: stretch
                 }
             },
-            Some(res_bound)
+            res_bound,
         ) * inv_longer_len
     ));
     debug!("res {{ bound: {}, domain: {:?} }}", res_bound, res_domain);

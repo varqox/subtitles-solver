@@ -1,6 +1,6 @@
 use std::{
     io::{BufReader, Read},
-    ops::Range,
+    range::Range,
     path::Path,
     process::{Command, Stdio},
 };
