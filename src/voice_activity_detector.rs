@@ -196,10 +196,10 @@ struct SpeechDetectionConfig {
 impl Default for SpeechDetectionConfig {
     fn default() -> Self {
         Self {
-            enter_threshold: 0.5,
+            enter_threshold: 0.55,
             exit_threshold: 0.5,
-            max_midspeech_silence_samples: millis_to_samples(150),
-            min_speech_samples: millis_to_samples(100),
+            max_midspeech_silence_samples: millis_to_samples(200),
+            min_speech_samples: millis_to_samples(200),
         }
     }
 }

@@ -1,4 +1,7 @@
-use std::cmp::{max, min};
+use std::{
+    cmp::{max, min},
+    path::Path,
+};
 
 use log::{LevelFilter, debug, info, warn};
 
@@ -50,11 +53,18 @@ pub mod cli {
     pub enum Commands {
         /// Synchronize subtitles to another subtitles
         Sync {
-            /// Subtitles file to synchronize with
+            /// Subtitles / movie file to synchronize with
             #[arg(long)]
             to: PathBuf,
             /// Subtitles that will be synchronized
             input: PathBuf,
+            /// Output subtitle file
+            out: PathBuf,
+        },
+        /// Mark detected speech as srt
+        VadMarksAsSrt {
+            /// Movie file to use
+            movie: PathBuf,
             /// Output subtitle file
             out: PathBuf,
         },
@@ -382,6 +392,27 @@ fn sorted(mut v: Vec<f64>) -> Vec<f64> {
     v
 }
 
+fn vad_marks(movie: &Path, out: &Path) -> anyhow::Result<()> {
+    let StreamInfo {
+        start_time,
+        ..
+    } = ffprobe::stream_info(movie, "a:0")?;
+    let subtitles = Subtitles(
+        voice_activity_detector::detect_voice_activity(movie, "a:0", start_time)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, std::range::Range { start, end })| Subtitle {
+                beg: start,
+                end,
+                text: i.to_string(),
+            })
+            .collect(),
+    );
+    dbg!(subtitles.0.len());
+    encoders::encode_subtitles_to_file(&subtitles, out)?;
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let args = <cli::Args as clap::Parser>::parse();
     init_logging(args.debug);
@@ -389,7 +420,10 @@ fn main() -> anyhow::Result<()> {
     let progress_bar = indicatif::ProgressBar::no_length()
         .with_style(indicatif::ProgressStyle::with_template("{msg}")?);
 
-    let cli::Commands::Sync { to, input, out } = args.command;
+    let (to, input, out) = match args.command {
+        cli::Commands::Sync { to, input, out } => (to, input, out),
+        cli::Commands::VadMarksAsSrt { movie, out } => return vad_marks(&movie, &out),
+    };
 
     let to_extension = to
         .extension()
