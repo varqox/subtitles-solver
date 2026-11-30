@@ -564,11 +564,13 @@ fn main() -> anyhow::Result<()> {
         shift.len() + stretch.len() * max_from_beg < 0.001
     };
 
-    let inv_longer_len = 100. / from_begs.len().max(to_begs.len()) as f64;
+    let inv_from_len_x100 = 100. / from_begs.len() as f64;
+    let inv_to_len_x100 = 100. / to_begs.len() as f64;
     let progress = |max_bound| {
         progress_bar.set_message(format!(
-            "Optimal match <= {:.3}%",
-            max_bound * inv_longer_len
+            "Optimal match <= {:.3}% from subs ({:.3}% sync target)",
+            max_bound * inv_from_len_x100,
+            max_bound * inv_to_len_x100,
         ));
     };
 
@@ -616,9 +618,7 @@ fn main() -> anyhow::Result<()> {
     );
     let shift = res_domain.shift.midpoint();
     let stretch = res_domain.stretch.midpoint();
-    progress_bar.finish_with_message(format!(
-        "Optimal match ~ {:.3}%",
-        calc_max_bound(
+    let optimal_score = calc_max_bound(
             &RectDomain {
                 shift: Range {
                     beg: shift,
@@ -630,11 +630,15 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             res_bound,
-        ) * inv_longer_len
+        );
+    progress_bar.finish_with_message(format!(
+        "Optimal match = {:.3}% from subs ({:.3}% sync target)",
+        optimal_score * inv_from_len_x100,
+        optimal_score * inv_to_len_x100,
     ));
     debug!("res {{ bound: {}, domain: {:?} }}", res_bound, res_domain);
     info!("stretch: {:.9}, shift: {:.4}", stretch, shift);
-    print!(
+    info!(
         "[{KIND}] diff: at beg = {}, at end = {}",
         (*from_begs.first().unwrap_or(&0.0) * (stretch - 1.0) + shift),
         (*from_begs.last().unwrap_or(&0.0) * (stretch - 1.0) + shift)
