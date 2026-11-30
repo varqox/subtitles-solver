@@ -470,12 +470,15 @@ fn main() -> anyhow::Result<()> {
             ));
         }
     });
+
     dbg!(to_begs.len());
 
     progress_bar.set_message("Decoding input subtitles...");
     let input_subtitles = decoders::decode_subtitles_file(input)?.sorted();
     let from_begs: Vec<_> = sorted(input_subtitles.0.iter().map(|s| s.beg).collect());
     let max_from_beg = *from_begs.last().unwrap_or(&0.0);
+
+    dbg!(from_begs.len());
     dbg!(max_from_beg);
 
     let calc_max_bound = |domain: &RectDomain, max_score_upper_bound: f64| {
@@ -639,7 +642,7 @@ fn main() -> anyhow::Result<()> {
     debug!("res {{ bound: {}, domain: {:?} }}", res_bound, res_domain);
     info!("stretch: {:.9}, shift: {:.4}", stretch, shift);
     info!(
-        "[{KIND}] diff: at beg = {}, at end = {}",
+        "[{KIND}] diff: at beg = {:.3}, at end = {:.3}",
         (*from_begs.first().unwrap_or(&0.0) * (stretch - 1.0) + shift),
         (*from_begs.last().unwrap_or(&0.0) * (stretch - 1.0) + shift)
     );

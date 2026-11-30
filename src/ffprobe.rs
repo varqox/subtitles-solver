@@ -34,10 +34,8 @@ pub fn stream_info(path: &Path, stream: &str) -> anyhow::Result<StreamInfo> {
     let mut start_time = None;
     for line in stdout.split(|&b| b == b'\n') {
         if let Some(suffix) = line.strip_prefix(b"codec_type=") {
-            dbg!(std::str::from_utf8(suffix)?);
             codec_type = Some(std::str::from_utf8(suffix)?);
         } else if let Some(suffix) = line.strip_prefix(b"start_time=") {
-            dbg!(std::str::from_utf8(suffix)?);
             if suffix == b"N/A" {
                 start_time = Some(0.0)
             } else {
@@ -59,6 +57,8 @@ pub fn stream_info(path: &Path, stream: &str) -> anyhow::Result<StreamInfo> {
             path
         ));
     };
+    dbg!(codec_type);
+    dbg!(start_time);
     Ok(StreamInfo {
         codec_type: codec_type.to_string(),
         start_time,
